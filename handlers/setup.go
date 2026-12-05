@@ -151,7 +151,9 @@ func (r *Rstp) OnSetupWeb(req *rtsp.Request) (*rtsp.Response, error) {
 		return &rtsp.Response{StatusCode: rtsp.StatusNotEnoughBandwidth}, nil
 	}
 	s.SetTimingPeers(r.peers, r.clockID)
-	r.player.SetVolumeFor(s, r.volume)
+	if r.player.StationVolume == nil {
+		r.player.SetVolumeFor(s, r.volume)
+	}
 	if r.logger != nil {
 		r.logger.Printf("RTSP SETUP audio data_port=%d control_port=%d type=%d audio_format=%#x buffer_size=%d", port, controlPort, stream.Type, stream.AudioFormat, globals.BufferSize)
 	}

@@ -26,11 +26,13 @@ func main() {
 	flag.StringVar(&cfg.DataDir, "data-dir", "/data/opt/station-airplay/state", "Persistent identity and pairing directory")
 	flag.StringVar(&cfg.Aplay, "aplay", "", "Custom aplay-compatible output (default: bundled station-pcm)")
 	flag.StringVar(&cfg.Device, "device", "default", "Playback device (ALSA PCM name; Android supports default)")
+	flag.StringVar(&cfg.StationVolumeURL, "station-volume-url", "", "Luna API base URL for shared station volume (e.g. http://127.0.0.1:8099)")
 	cfg.OutputDelay = flag.Duration("output-delay", 160*time.Millisecond, "Estimated audio output latency")
 	cfg.InitialVolumeDB = flag.Float64("volume", -20, "Initial AirPlay volume in dB")
 	check := flag.Bool("check", false, "Check prerequisites without opening listeners or audio")
 	showVersion := flag.Bool("version", false, "Print build version")
 	voiceAddress := flag.String("alice-ipc", "127.0.0.1:9875", "Local Alice IPC address; empty disables voice media commands")
+	quickLog := flag.String("alice-quick-log", "", "Optional native maind log for quick next/previous/resume commands")
 	voiceCancel := flag.String("alice-cancel", "dialog", "Experimental cancellation: dialog or clear (dialog and queue)")
 	flag.Parse()
 	if *showVersion {
@@ -39,13 +41,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, cfg, *check, *voiceAddress, *voiceCancel); err != nil {
+	if err := run(ctx, cfg, *check, *voiceAddress, *voiceCancel, *quickLog); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, cfg airplay.Config, check bool, voiceAddress, voiceCancel string) error {
+func run(ctx context.Context, cfg airplay.Config, check bool, voiceAddress, voiceCancel, quickLog string) error {
 	method := 1
 	switch voiceCancel {
 	case "dialog":
@@ -72,6 +74,18 @@ func run(ctx context.Context, cfg airplay.Config, check bool, voiceAddress, voic
 	if err := receiver.Start(ctx); err != nil {
 		return err
 	}
+	quickDone := make(chan struct{})
+	if quickLog == "" {
+		close(quickDone)
+	} else {
+		go func() {
+			defer close(quickDone)
+			_ = aliceipc.RunQuick(ctx, quickLog, log.Default(), func() bool {
+				status := receiver.Status()
+				return status.State == airplay.StateRunning && status.Connected
+			}, receiver.Control)
+		}()
+	}
 	voiceDone := make(chan error, 1)
 	if voiceAddress == "" {
 		voiceDone <- nil
@@ -89,6 +103,7 @@ func run(ctx context.Context, cfg airplay.Config, check bool, voiceAddress, voic
 	// Wait with an independent context: SIGTERM must complete cleanup before exit.
 	err = receiver.Wait(context.Background())
 	cancel()
+	<-quickDone
 	return errors.Join(err, <-voiceDone)
 }
 

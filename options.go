@@ -21,10 +21,13 @@ type Config struct {
 	OutputDelay                                            *time.Duration
 	InitialVolumeDB                                        *float64
 	Logger                                                 *log.Logger
+	// StationVolumeURL opts into station-wide volume through the Luna API.
+	StationVolumeURL string
 }
 
 type settings struct {
 	name, iface, listen, state, aplay, device string
+	stationVolumeURL                          string
 	ownedOutput                               bool
 	delay                                     time.Duration
 	volume                                    float64
@@ -38,7 +41,7 @@ func normalize(c Config) (settings, error) {
 		name = cmp.Or(host, "Station") + " AirPlay"
 	}
 	s := settings{name: name, iface: c.Interface, listen: cmp.Or(c.ListenAddress, ":7000"),
-		state: c.DataDir, aplay: c.Aplay, device: cmp.Or(c.Device, "default"),
+		stationVolumeURL: c.StationVolumeURL, state: c.DataDir, aplay: c.Aplay, device: cmp.Or(c.Device, "default"),
 		ownedOutput: c.Aplay == "",
 		delay:       160 * time.Millisecond, volume: -20, logger: c.Logger}
 	if s.ownedOutput {

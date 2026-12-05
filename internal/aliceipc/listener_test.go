@@ -67,6 +67,11 @@ func TestStrictCommands(t *testing.T) {
 	for text, want := range map[string]string{
 		"Алиса, поставь музыку на паузу, пожалуйста!": "pause",
 		"Пауза": "pause", "продолжай": "resume", "возобнови музыку": "resume",
+		"Алиса, далее!": "next", "дальше": "next", "следующий трек": "next",
+		"включи следующую песню пожалуйста": "next", "пропусти трек": "next",
+		"Алиса, предыдущий трек": "previous", "назад": "previous", "верни предыдущую песню": "previous",
+		"не переключай трек": "", "как включить следующий трек": "", "дальше и выключи свет": "",
+		"следующий трек в спальне": "", "назад на десять секунд": "", "предыдущий трек и стоп": "",
 		"хватит": "pause", "стоп": "pause", "выключи музыку": "pause",
 		"не ставь на паузу": "", "как поставить на паузу": "", "пауза и выключи свет": "",
 		"включи музыку": "", "расскажи про паузу": "", "пауза в спальне": "",
@@ -289,5 +294,37 @@ func TestFinalFromAnotherRequestCannotControlCurrentSender(t *testing.T) {
 	}
 	if _, action := s.accept(event{requestID: "current", phrase: "какая погода", finalPresent: true, final: true}, now); action != "" {
 		t.Fatalf("unrelated final affected non-media current request: %q", action)
+	}
+}
+
+// Mini 2 firmware .46 sends IDLE(request) -> BUSY(final), without LISTENING.
+func TestMini2RequestPreludeWithoutListening(t *testing.T) {
+	s := tracker{state: -1}
+	now := time.Now()
+	s.accept(event{statePresent: true, state: 0}, now)
+	for i, phrase := range []string{"пауза", "стоп", "продолжай", "далее", "предыдущий трек"} {
+		id := fmt.Sprintf("mini2-%d", i)
+		prelude := event{statePresent: true, state: 0, requestID: id}
+		if _, a := s.accept(prelude, now); a != "" {
+			t.Fatal("prelude executed")
+		}
+		s.accept(prelude, now)
+		final := event{statePresent: true, state: 3, requestID: id, phrase: phrase, finalPresent: true, final: true}
+		want := map[string]string{"пауза": "pause", "стоп": "pause", "продолжай": "resume", "далее": "next", "предыдущий трек": "previous"}[phrase]
+		if _, a := s.accept(final, now); a != want {
+			t.Fatalf("%s: %q", phrase, a)
+		}
+		if _, a := s.accept(final, now); a != "" {
+			t.Fatal("duplicate final executed")
+		}
+		s.accept(event{statePresent: true, state: 0}, now)
+	}
+}
+func TestMini2CachedStartupFinalIgnored(t *testing.T) {
+	s := tracker{state: -1}
+	now := time.Now()
+	s.accept(event{statePresent: true, state: 0, requestID: "cached"}, now)
+	if _, a := s.accept(event{statePresent: true, state: 3, requestID: "cached", phrase: "пауза", finalPresent: true, final: true}, now); a != "" {
+		t.Fatal("cached startup executed")
 	}
 }

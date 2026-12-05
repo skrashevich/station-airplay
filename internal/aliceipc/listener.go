@@ -29,12 +29,17 @@ type tracker struct {
 }
 
 func (s *tracker) accept(e event, now time.Time) (string, string) {
-	if e.statePresent && e.state == 1 && (s.state != 1 || e.requestID != "" && s.requestID != "" && e.requestID != s.requestID) {
+	// Mini 2 can omit LISTENING entirely: IDLE with a new request ID is
+	// followed by a final BUSY phrase. Only arm on that phrase-free prelude,
+	// after an initial baseline; a cached final must never execute at startup.
+	requestPrelude := s.state != -1 && e.statePresent && e.state == 0 &&
+		e.requestID != "" && e.requestID != s.requestID && e.phrase == "" && !e.final
+	if requestPrelude || e.statePresent && e.state == 1 && (s.state != 1 || e.requestID != "" && s.requestID != "" && e.requestID != s.requestID) {
 		s.armed, s.handled, s.phrase, s.requestID = true, false, "", ""
 		s.sawFinalMetadata = false
 	}
 	// Do not combine a delayed final from another request with the current
-	// request's partial phrase. A new LISTENING cycle above owns any ID change.
+	// request's partial phrase. A fresh request prelude or LISTENING cycle above owns any ID change.
 	if e.requestID != "" && s.requestID != "" && e.requestID != s.requestID {
 		return "", ""
 	}

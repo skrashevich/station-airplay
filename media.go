@@ -52,7 +52,8 @@ func (r *Receiver) Control(ctx context.Context, action string) error {
 	return control.Control(ctx, action)
 }
 
-// SetVolume changes only this receiver's PCM gain in dB (-144 mutes, 0 max).
+// SetVolume changes receiver volume in dB (-144 mutes, 0 max).
+// With StationVolumeURL configured, it controls station-wide logical volume.
 func (r *Receiver) SetVolume(ctx context.Context, db float64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -153,7 +154,7 @@ func (s *protocolService) setOwnerVolume(ctx context.Context, owner *audio.Serve
 	}
 	// Phone slider notification is advisory; PCM gain is already committed.
 	if owner.NotifyVolume != nil {
-		_ = owner.NotifyVolume(ctx, db)
+		_ = owner.NotifyVolume(ctx, s.player.Volume())
 	}
 	return nil
 }

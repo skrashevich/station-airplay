@@ -42,7 +42,8 @@ ALSA-библиотеку прошивки через плагин/микшер 
   Преобразование частоты и микширование выполняет аудиосистема колонки.
   В realtime-режиме обычная задержка звука составляет около двух секунд. Если приложение
   при паузе прекращает передачу аудио без команды FLUSH, уже принятый звук доигрывает.
-- Программная громкость влияет только на сэмплы этого приёмника. Глобальные регуляторы микшера,
+- По умолчанию программная громкость влияет только на сэмплы этого приёмника.
+  Опциональный `-station-volume-url` синхронизирует общую громкость станции через Luna (см. ниже). Глобальные регуляторы микшера,
   конфигурация прошивки, настройки OTA и процессы Quasar не изменяются.
 
 Поддержка AirPlay 1, видео/повтора экрана и точной синхронизации
@@ -298,3 +299,55 @@ Shairport Sync и NQPTP. См. `NOTICE` и `LICENSE`.
 Распространение бинарных файлов сопровождается уведомлениями о зависимостях под LGPL/GPL и
 соответствующим архивом исходного кода с зависимостями в vendor и инструкциями по офлайн-пересборке.
 См. [сведения об исходном коде и пересборке](docs/SOURCE.md).
+
+## Shared station volume through Luna
+
+Pass `-station-volume-url http://127.0.0.1:8099` to use Luna's logical station
+volume instead of a separate receiver gain. Luna must support
+`GET /api/volume/get` and `POST /api/volume/set`, and its native volume backend
+must control the receiver's `default` audio output.
+
+The AirPlay slider maps -30..0 dB to 0..100 percent (mute is -144 dB). The actual
+level returned by Luna is authoritative, including hardware rounding. Buttons
+and voice changes are polled every 400 ms and sent back over the active sender's
+event channel. PCM gain stays at unity so the native mixer applies volume once.
+Connecting does not overwrite the current station level. Luna is required at
+startup in this opt-in mode; failed writes are reported instead of silently
+falling back to unrelated software volume. Omit the option for the original
+receiver-only gain. This mode changes the station-wide volume, including Alice.
+
+The Alice listener also recognizes the firmware's
+`IDLE(new request ID) -> BUSY(final phrase)` voice event sequence when the
+`LISTENING` notification is absent. A phrase-free request prelude after an
+initial baseline is required; cached startup finals and duplicate notifications
+are ignored. This fixes dispatch of the existing pause/stop/resume commands;
+sender support still determines whether Apple Music accepts remote control.
+
+Voice track navigation is available while an AirPlay sender is connected,
+including a sender retained after a voice pause:
+
+- «Алиса, дальше / далее / следующий трек / следующая песня / пропусти трек»
+  sends the AirPlay `next` command.
+- «Алиса, назад / предыдущий трек / предыдущая песня» sends `previous`.
+
+Only complete recognized phrases are accepted; negations, mixed commands and
+commands targeting another room are not intercepted. `previous` follows the
+sender application's behavior: it may first restart the current track. An
+independent “restart from beginning” command is not exposed because this
+receiver's event protocol does not implement it.
+
+### Mini 2 quick commands without the wake word
+
+`-alice-quick-log /data/quasar/daemons_logs/maind.log` enables a fallback for
+native spotter hits that Mini 2 filters before the AliceState IPC channel.
+It follows only new records (including log rotation) and accepts exact
+`command_spotter_capability.cpp` records for next, previous and resume.
+«Играй» is also a resume alias. The source phrases themselves are not copied
+into the receiver log. The firmware remains responsible for recognizing speech;
+no additional microphone reader or speech engine is installed.
+
+Pause, stop and volume continue through their existing routes to avoid duplicate
+commands. Quick controls require an active or explicitly paused AirPlay sender.
+The fallback depends on the firmware's native log format and can take about one
+second to observe a record. It is disabled by default; pass the flag explicitly
+in your service launcher to enable it.

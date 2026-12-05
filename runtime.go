@@ -142,6 +142,16 @@ func openService(ctx context.Context, cfg settings) (_ service, failure error) {
 	s.player.Logger = cfg.logger
 	s.player.BindIP, s.player.Timing, s.player.OutputDelay = env.IP, s.timing, cfg.delay
 	s.player.SetVolume(cfg.volume)
+	if cfg.stationVolumeURL != "" {
+		volume, err := audio.NewLunaVolume(cfg.stationVolumeURL)
+		if err != nil {
+			return nil, err
+		}
+		s.player.StationVolume = volume
+		if err := s.player.RefreshStationVolume(ctx); err != nil {
+			return nil, fmt.Errorf("station volume: %w", err)
+		}
+	}
 	actualPort := s.control.Addr().(*net.TCPAddr).Port
 	s.mdns, err = zeroconf.Register(cfg.name, "_airplay._tcp", "local.", actualPort, s.accessory.ToRecords(), []net.Interface{iface})
 	if err != nil {
@@ -170,6 +180,23 @@ func (s *protocolService) Serve(ctx context.Context) error {
 	local, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	results := make(chan error, 3)
+	defer cancel()
+	if s.player.StationVolume != nil {
+		wg.Go(func() {
+			ticker := time.NewTicker(400 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-local.Done():
+					return
+				case <-ticker.C:
+					if err := s.player.RefreshStationVolume(local); err != nil && local.Err() == nil {
+						s.settings.logger.Printf("station volume: %v", err)
+					}
+				}
+			}
+		})
+	}
 	wg.Go(func() { results <- s.hap.Events.Serve(local, s.events) })
 	wg.Go(func() { results <- s.timing.Serve(local) })
 	wg.Go(func() {

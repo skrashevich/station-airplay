@@ -1,4 +1,4 @@
-// The shared player grants one session ownership; it never writes global ALSA controls.
+// The shared player grants one session ownership. Station-wide volume is opt-in.
 package audio
 
 import (
@@ -15,18 +15,21 @@ import (
 )
 
 type Player struct {
-	Logger      *log.Logger
-	Context     context.Context
-	Output      codec.OutputOptions
-	Clock       *ptp.VirtualClock
-	OutputDelay time.Duration
-	BindIP      string
-	Timing      *ptp.Server
-	mu          sync.Mutex
-	owner       *Server
-	claimID     uint64
-	gain        atomic.Uint64
-	volume      atomic.Uint64
+	Logger            *log.Logger
+	Context           context.Context
+	Output            codec.OutputOptions
+	Clock             *ptp.VirtualClock
+	OutputDelay       time.Duration
+	BindIP            string
+	Timing            *ptp.Server
+	StationVolume     VolumeControl
+	stationNotified   *Server
+	stationNotifiedDB float64
+	mu                sync.Mutex
+	owner             *Server
+	claimID           uint64
+	gain              atomic.Uint64
+	volume            atomic.Uint64
 }
 
 func NewPlayer(ctx context.Context, clock *ptp.VirtualClock, opts codec.OutputOptions) *Player {
@@ -99,7 +102,16 @@ func (p *Player) SetVolumeFor(s *Server, db float64) bool {
 	if p.owner != s {
 		return false
 	}
-	p.SetVolume(db)
+	if p.StationVolume != nil {
+		percent, err := p.StationVolume.Set(p.Context, DBToPercent(db))
+		if err != nil {
+			p.Logf("station volume: %v", err)
+			return false
+		}
+		p.setStationPercent(percent)
+	} else {
+		p.SetVolume(db)
+	}
 	return true
 }
 func (p *Player) SetTimingPeers(s *Server, peers []net.IP, id uint64) {

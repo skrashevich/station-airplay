@@ -28,7 +28,9 @@ func (r *Rstp) OnSetParameterWeb(req *rtsp.Request) (*rtsp.Response, error) {
 			}
 			r.volume = v
 			for _, s := range r.streams {
-				r.player.SetVolumeFor(s, v)
+				if r.player.Current() == s && !r.player.SetVolumeFor(s, v) {
+					return &rtsp.Response{StatusCode: rtsp.StatusServiceUnavailable}, nil
+				}
 			}
 		}
 	}
@@ -36,6 +38,9 @@ func (r *Rstp) OnSetParameterWeb(req *rtsp.Request) (*rtsp.Response, error) {
 }
 
 func (r *Rstp) currentVolume() float64 {
+	if r.player.StationVolume != nil {
+		return r.player.Volume()
+	}
 	owner := r.player.Current()
 	for _, s := range r.streams {
 		if s == owner {
