@@ -13,19 +13,21 @@ import (
 
 // Config configures a receiver without creating state or opening sockets.
 // DataDir is required and must be private to this receiver's persistent identity.
-// Nil volume and delay select -20 dB and 160 ms; explicit zero values are supported.
+// Nil volume and delay select -20 dB and 100 ms; explicit zero values are supported.
 // Empty Aplay selects the PCM payload embedded in the host executable. An
 // explicit Aplay value selects a custom aplay-compatible command without preflight.
 type Config struct {
 	Name, Interface, ListenAddress, DataDir, Aplay, Device string
 	OutputDelay                                            *time.Duration
 	InitialVolumeDB                                        *float64
+	SystemVolume                                           *bool
 	Logger                                                 *log.Logger
 }
 
 type settings struct {
 	name, iface, listen, state, aplay, device string
 	ownedOutput                               bool
+	systemVolume                              bool
 	delay                                     time.Duration
 	volume                                    float64
 	logger                                    *log.Logger
@@ -39,8 +41,8 @@ func normalize(c Config) (settings, error) {
 	}
 	s := settings{name: name, iface: c.Interface, listen: cmp.Or(c.ListenAddress, ":7000"),
 		state: c.DataDir, aplay: c.Aplay, device: cmp.Or(c.Device, "default"),
-		ownedOutput: c.Aplay == "",
-		delay:       160 * time.Millisecond, volume: -20, logger: c.Logger}
+		ownedOutput: c.Aplay == "", systemVolume: true,
+		delay:       100 * time.Millisecond, volume: -20, logger: c.Logger}
 	if s.ownedOutput {
 		executable, err := os.Executable()
 		if err != nil {
@@ -53,6 +55,9 @@ func normalize(c Config) (settings, error) {
 	}
 	if c.InitialVolumeDB != nil {
 		s.volume = *c.InitialVolumeDB
+	}
+	if c.SystemVolume != nil {
+		s.systemVolume = *c.SystemVolume
 	}
 	if s.logger == nil {
 		s.logger = log.Default()

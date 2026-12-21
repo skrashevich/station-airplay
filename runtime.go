@@ -138,10 +138,10 @@ func openService(ctx context.Context, cfg settings) (_ service, failure error) {
 		return nil, err
 	}
 	s.timing.Logger = cfg.logger
-	s.player = audio.NewPlayer(ctx, clock, codec.OutputOptions{Command: env.Aplay, Device: cfg.device, Env: env.outputEnv})
+	s.player = audio.NewPlayerWithSystemVolume(ctx, clock, codec.OutputOptions{Command: env.Aplay, Device: cfg.device, Env: env.outputEnv}, cfg.systemVolume)
 	s.player.Logger = cfg.logger
 	s.player.BindIP, s.player.Timing, s.player.OutputDelay = env.IP, s.timing, cfg.delay
-	s.player.SetVolume(cfg.volume)
+	s.player.InitVolume(cfg.volume)
 	actualPort := s.control.Addr().(*net.TCPAddr).Port
 	s.mdns, err = zeroconf.Register(cfg.name, "_airplay._tcp", "local.", actualPort, s.accessory.ToRecords(), []net.Interface{iface})
 	if err != nil {

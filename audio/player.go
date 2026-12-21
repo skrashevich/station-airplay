@@ -27,11 +27,23 @@ type Player struct {
 	claimID     uint64
 	gain        atomic.Uint64
 	volume      atomic.Uint64
+	systemVol   *systemVolume
 }
 
 func NewPlayer(ctx context.Context, clock *ptp.VirtualClock, opts codec.OutputOptions) *Player {
-	p := &Player{Logger: log.Default(), Context: ctx, Clock: clock, Output: opts, OutputDelay: 160 * time.Millisecond}
-	p.SetVolume(-20)
+	return NewPlayerWithSystemVolume(ctx, clock, opts, true)
+}
+
+// NewPlayerWithSystemVolume creates a shared Player and optionally enables
+// bidirectional synchronization with the speaker's system master volume.
+func NewPlayerWithSystemVolume(ctx context.Context, clock *ptp.VirtualClock, opts codec.OutputOptions, systemVolume bool) *Player {
+	p := &Player{Logger: log.Default(), Context: ctx, Clock: clock, Output: opts, OutputDelay: 100 * time.Millisecond}
+	if systemVolume {
+		p.systemVol = newSystemVolume(ctx, p.Logf)
+	}
+	if !p.SyncSystemVolume() {
+		p.SetVolume(-20)
+	}
 	return p
 }
 func (p *Player) claim(s *Server) error {
@@ -59,8 +71,41 @@ func (p *Player) release(s *Server) {
 		p.owner = nil
 	}
 }
+func (p *Player) InitVolume(db float64) {
+	if p.SyncSystemVolume() {
+		return
+	}
+	p.SetVolume(db)
+}
+
+func (p *Player) SyncSystemVolume() bool {
+	if p.systemVol == nil {
+		return false
+	}
+	db, ok := p.systemVol.syncFromHardware()
+	if !ok {
+		return false
+	}
+	p.volume.Store(math.Float64bits(db))
+	gain := 1.0
+	if db <= -144 {
+		gain = 0
+	}
+	p.gain.Store(math.Float64bits(gain))
+	return true
+}
+
 func (p *Player) SetVolume(db float64) {
 	p.volume.Store(math.Float64bits(db))
+	if p.systemVol != nil {
+		gain := 1.0
+		if db <= -144 {
+			gain = 0
+		}
+		p.gain.Store(math.Float64bits(gain))
+		p.systemVol.setFromAirPlay(db)
+		return
+	}
 	p.gain.Store(math.Float64bits(codec.LinearVolume(db)))
 }
 func (p *Player) Gain() float64 { return math.Float64frombits(p.gain.Load()) }

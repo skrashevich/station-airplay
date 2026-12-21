@@ -42,5 +42,8 @@ func (r *Rstp) currentVolume() float64 {
 			return r.player.Volume()
 		}
 	}
+	if r.player.SyncSystemVolume() {
+		return r.player.Volume()
+	}
 	return r.volume
 }
