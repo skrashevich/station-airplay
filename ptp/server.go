@@ -41,7 +41,20 @@ type Server struct {
 	haveCandidate         bool
 	candidateOffset       time.Duration
 	grandmasterChangedAt  time.Time
+	minDelay              time.Duration
+	ignoredSpikes         int
 }
+
+const (
+	maxPTPDelay            = 80 * time.Millisecond
+	minPTPDelay            = -10 * time.Millisecond
+	minDynamicPTPThreshold = 40 * time.Millisecond
+	maxPTPDelayFactor      = 4
+	ptpDampThreshold       = 5 * time.Millisecond
+	ptpDampDivisor         = 4
+	maxPTPStep             = 15 * time.Millisecond
+	maxIgnoredSpikes       = 15
+)
 
 func Listen(clock *VirtualClock, ip net.IP, identity uint64) (*Server, error) {
 	g, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: 320})
@@ -158,16 +171,24 @@ func (s *Server) processPacket(p serverMsg) {
 				}
 				s.transitioning = false
 				s.haveCandidate = false
+				s.hasTiming = false
+			}
+			offset, ok := s.filterMeasurement(result)
+			if !ok {
+				if result.Offset > 100*time.Millisecond || result.Offset < -100*time.Millisecond {
+					s.logf("PTP spike ignored gm=%016x offset=%v delay=%v", s.grandmaster, result.Offset, result.Delay)
+				}
+				return
 			}
 			s.hasTiming = true
-			if result.Offset > 100*time.Millisecond || result.Offset < -100*time.Millisecond {
-				s.logf("PTP correction gm=%016x offset=%v delay=%v", s.grandmaster, result.Offset, result.Delay)
+			if offset > 100*time.Millisecond || offset < -100*time.Millisecond {
+				s.logf("PTP correction gm=%016x offset=%v delay=%v", s.grandmaster, offset, result.Delay)
 			}
 			id := s.grandmaster
 			if id == 0 {
 				id = s.sourceID
 			}
-			s.clock.OffsetForTimeline(id, result.Offset)
+			s.clock.OffsetForTimeline(id, offset)
 		}
 	}
 	if len(s.measurements.serverToClient) > 64 || len(s.measurements.clientToServer) > 64 {
@@ -221,6 +242,8 @@ func (s *Server) acceptPacket(p serverMsg) bool {
 			s.haveCandidate = false
 			s.grandmasterChangedAt = p.LocalTimeStamp
 		}
+		s.minDelay = 0
+		s.ignoredSpikes = 0
 		s.grandmaster = announce.GMIdentity
 		s.generation++
 	}
@@ -289,6 +312,8 @@ func (s *Server) Bind(owner any, peers []net.IP) {
 	s.hasTiming = false
 	s.transitioning = false
 	s.haveCandidate = false
+	s.minDelay = 0
+	s.ignoredSpikes = 0
 	if s.clock != nil {
 		s.clock.resetTimelines()
 	}
@@ -337,6 +362,8 @@ func (s *Server) SetPeers(owner any, peers []net.IP, id uint64) {
 	}
 	if changed {
 		s.haveCandidate = false
+		s.minDelay = 0
+		s.ignoredSpikes = 0
 		s.generation++
 	}
 }
@@ -374,6 +401,49 @@ func (s *Server) applyOffset(generation uint64, offset time.Duration) bool {
 	}
 	s.clock.OffsetForTimeline(id, offset)
 	return true
+}
+
+func (s *Server) filterMeasurement(result *MeasurementResult) (time.Duration, bool) {
+	if !s.hasTiming || s.transitioning {
+		if result.Delay >= 0 && (s.minDelay == 0 || result.Delay < s.minDelay) {
+			s.minDelay = result.Delay
+		}
+		s.ignoredSpikes = 0
+		return result.Offset, true
+	}
+
+	delayLimit := maxPTPDelay
+	if s.minDelay > 0 {
+		dynamicLimit := max(s.minDelay*maxPTPDelayFactor, minDynamicPTPThreshold)
+		if dynamicLimit < delayLimit {
+			delayLimit = dynamicLimit
+		}
+	}
+
+	if result.Delay > delayLimit || result.Delay < minPTPDelay {
+		s.ignoredSpikes++
+		if s.ignoredSpikes >= maxIgnoredSpikes {
+			s.minDelay = 0
+			s.ignoredSpikes = 0
+		}
+		return 0, false
+	}
+
+	s.ignoredSpikes = 0
+	if result.Delay >= 0 && (s.minDelay == 0 || result.Delay < s.minDelay) {
+		s.minDelay = result.Delay
+	}
+
+	offset := result.Offset
+	if offset > ptpDampThreshold || offset < -ptpDampThreshold {
+		offset /= ptpDampDivisor
+		if offset > maxPTPStep {
+			offset = maxPTPStep
+		} else if offset < -maxPTPStep {
+			offset = -maxPTPStep
+		}
+	}
+	return offset, true
 }
 
 func (s *Server) logf(format string, args ...any) {
