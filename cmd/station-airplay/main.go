@@ -28,6 +28,7 @@ func main() {
 	flag.StringVar(&cfg.Device, "device", "default", "Playback device (ALSA PCM name; Android supports default)")
 	cfg.OutputDelay = flag.Duration("output-delay", 160*time.Millisecond, "Estimated audio output latency")
 	cfg.InitialVolumeDB = flag.Float64("volume", -20, "Initial AirPlay volume in dB")
+	cfg.SystemVolume = flag.Bool("system-volume", true, "Sync AirPlay volume with Yandex Station system master volume when available")
 	check := flag.Bool("check", false, "Check prerequisites without opening listeners or audio")
 	showVersion := flag.Bool("version", false, "Print build version")
 	voiceAddress := flag.String("alice-ipc", "127.0.0.1:9875", "Local Alice IPC address; empty disables voice media commands")
