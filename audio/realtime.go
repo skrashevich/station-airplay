@@ -198,7 +198,7 @@ func (s *Server) logRealtimeError(err error) {
 func (s *Server) enqueueRealtime(f *PCMFrame) bool {
 	s.mu.Lock()
 	state := s.realtime
-	if state == nil || s.ctx.Err() != nil || (state.haveFloor && int32(f.Timestamp-state.floor) <= 0) || (s.haveAnchor && int32(f.Timestamp-s.anchorRTP) < 0) {
+	if state == nil || s.ctx.Err() != nil || (state.haveFloor && int32(f.Timestamp-state.floor) <= 0) || (!state.haveFloor && s.haveAnchor && int32(f.Timestamp-s.anchorRTP) < 0) {
 		s.mu.Unlock()
 		return false
 	}
@@ -268,7 +268,12 @@ func (s *Server) applyRealtimeSync(rtp uint32, network time.Time, timeline uint6
 	s.anchorClockID = timeline
 	s.haveAnchor = true
 	s.playing = true
-	s.buffer.TrimBefore(rtp)
+	if starting {
+		s.buffer.TrimBefore(rtp)
+	} else {
+		// Keep near-live frames so periodic clock syncs do not cut audio mid-stream.
+		s.buffer.TrimBefore(rtp - uint32(s.rate*2))
+	}
 	s.mu.Unlock()
 	if starting {
 		s.player.Logf("realtime audio anchor rtp=%d seconds=%d", rtp, network.Unix())

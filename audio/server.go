@@ -291,7 +291,9 @@ func (s *Server) play() {
 		sequenceMask = 0xffff
 	}
 	haveSeq := false
+	driftTrim := false
 	nextTimingLog := time.Time{}
+	nextUnderrunLog := time.Time{}
 	for {
 		if s.ctx.Err() != nil {
 			return
@@ -300,6 +302,7 @@ func (s *Server) play() {
 		playing, gen, anchor, anchorRTP, clockID := s.playing, s.generation, s.anchorTime, s.anchorRTP, s.anchorClockID
 		s.mu.Unlock()
 		if !playing {
+			driftTrim = false
 			select {
 			case <-s.ctx.Done():
 				return
@@ -310,6 +313,10 @@ func (s *Server) play() {
 		changed := s.buffer.Changed()
 		f := s.buffer.Peek()
 		if f == nil {
+			if haveSeq && time.Now().After(nextUnderrunLog) {
+				s.player.Logf("audio buffer underrun (empty)")
+				nextUnderrunLog = time.Now().Add(time.Second)
+			}
 			select {
 			case <-s.ctx.Done():
 				return
@@ -406,17 +413,40 @@ func (s *Server) play() {
 		output := s.output
 		s.mu.Unlock()
 		packetSamples := len(pcm) / 4
-		// Keep RTP time when a small UDP gap could not be retransmitted.
+		// Keep RTP time when a small UDP gap could not be retransmitted, bounded
+		// to at most one frame so packet loss cannot snowball output.Write latency.
 		if s.realtime != nil && haveSeq {
 			gap := int32(f.Timestamp - (lastTimestamp + uint32(lastSamples)))
+			maxConceal := int32(lastSamples)
+			if maxConceal <= 0 {
+				maxConceal = 352
+			}
 			if gap > 0 && gap <= int32(s.rate/4) {
+				if gap > maxConceal {
+					gap = maxConceal
+				}
 				pcm = append(make([]byte, int(gap)*4), pcm...)
+			} else if gap > int32(s.rate/4) {
+				s.player.Logf("audio udp large_gap=%d samples", gap)
 			}
 		}
 		gain := s.player.Gain()
 		for i := 0; i < len(pcm); i += 2 {
 			v := int16(binary.LittleEndian.Uint16(pcm[i:]))
 			binary.LittleEndian.PutUint16(pcm[i:], uint16(int16(math.Round(float64(v)*gain))))
+		}
+		if s.realtime != nil {
+			q := s.buffer.Len()
+			if !driftTrim && q > 275 {
+				driftTrim = true
+				s.player.Logf("audio drift trim start queued=%d", q)
+			} else if driftTrim && q <= 240 {
+				driftTrim = false
+				s.player.Logf("audio drift trim done queued=%d", q)
+			}
+			if driftTrim {
+				pcm = dropQuietestSample(pcm)
+			}
 		}
 		_, err = output.Write(pcm)
 		s.mu.Lock()
@@ -449,6 +479,36 @@ func (s *Server) drainOutput() {
 	if err := o.Drain(ctx); err != nil && s.ctx.Err() == nil {
 		s.player.Logf("audio drain: %v", err)
 	}
+}
+
+func dropQuietestSample(pcm []byte) []byte {
+	samples := len(pcm) / 4
+	if samples < 3 {
+		return pcm
+	}
+	bestIdx := 1
+	bestDiff := int64(math.MaxInt64)
+	for i := 1; i < samples-1; i++ {
+		offPrev := (i - 1) * 4
+		offNext := (i + 1) * 4
+		dl := int64(int16(binary.LittleEndian.Uint16(pcm[offNext:]))) - int64(int16(binary.LittleEndian.Uint16(pcm[offPrev:])))
+		dr := int64(int16(binary.LittleEndian.Uint16(pcm[offNext+2:]))) - int64(int16(binary.LittleEndian.Uint16(pcm[offPrev+2:])))
+		if dl < 0 {
+			dl = -dl
+		}
+		if dr < 0 {
+			dr = -dr
+		}
+		if diff := dl + dr; diff < bestDiff {
+			bestDiff = diff
+			bestIdx = i
+			if diff == 0 {
+				break
+			}
+		}
+	}
+	cut := bestIdx * 4
+	return append(pcm[:cut], pcm[cut+4:]...)
 }
 
 // Wait joins both stream workers after Close; it does not initiate shutdown.
